@@ -458,6 +458,37 @@ public class Bookmark extends CliCommand {
                                   String truststore, String truststorePassword,
                                   String keystore, String keystorePassword,
                                   boolean trustAll, String hostnameVerifier) {
+
+      @Override
+      public String toString() {
+         return "ResolvedBookmark[" +
+               "url=" + redactUrl(url) +
+               ", username=" + redact(username) +
+               ", password=" + redact(password) +
+               ", truststore=" + truststore +
+               ", truststorePassword=" + redact(truststorePassword) +
+               ", keystore=" + keystore +
+               ", keystorePassword=" + redact(keystorePassword) +
+               ", trustAll=" + trustAll +
+               ", hostnameVerifier=" + hostnameVerifier +
+               ']';
+      }
+
+      private static String redact(String value) {
+         return value == null ? "null" : "***";
+      }
+
+      /**
+       * Redacts any userinfo (e.g. user:password@) embedded in the URL.
+       */
+      private static String redactUrl(String url) {
+         if (url == null) {
+            return "null";
+         }
+         int schemeEnd = url.indexOf("://");
+         int at = url.indexOf('@', schemeEnd < 0 ? 0 : schemeEnd + 3);
+         return at < 0 ? url : url.substring(0, schemeEnd < 0 ? 0 : schemeEnd + 3) + "***" + url.substring(at);
+      }
    }
 
    /**
