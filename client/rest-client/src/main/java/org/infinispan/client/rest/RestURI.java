@@ -2,6 +2,7 @@ package org.infinispan.client.rest;
 
 import java.net.InetSocketAddress;
 import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -9,6 +10,7 @@ import java.util.Properties;
 
 import org.infinispan.client.rest.configuration.RestClientConfigurationBuilder;
 import org.infinispan.client.rest.configuration.RestClientConfigurationProperties;
+import org.infinispan.commons.util.Sensitive;
 
 /**
  * @author Tristan Tarrant &lt;tristan@infinispan.org&gt;
@@ -19,12 +21,18 @@ public class RestURI {
    public static final String[] EMPTY_STRING_ARRAY = new String[0];
 
    public static RestURI create(String uriString) {
-      return create(URI.create(uriString));
+      try {
+         return create(new URI(uriString));
+      } catch (URISyntaxException e) {
+         // The URI may carry credentials in its userinfo, so neither the original string nor the URISyntaxException
+         // (whose message and stack trace contain it) must be propagated: only the sanitized reason is reported
+         throw new IllegalArgumentException("Invalid URI: " + e.getReason());
+      }
    }
 
    public static RestURI create(URI uri) {
       if (!"http".equals(uri.getScheme()) && !"https".equals(uri.getScheme())) {
-         throw new IllegalArgumentException(uri.toString());
+         throw new IllegalArgumentException("Unsupported URI scheme: " + uri.getScheme());
       }
       final List<InetSocketAddress> addresses;
       final String[] userInfo;
@@ -40,7 +48,16 @@ public class RestURI {
          addresses = new ArrayList<>(hosts.length);
          for (String host : hosts) {
             int colon = host.lastIndexOf(':');
-            addresses.add(InetSocketAddress.createUnresolved(colon < 0 ? host : host.substring(0, colon), colon < 0 ? RestClientConfigurationProperties.DEFAULT_REST_PORT : Integer.parseInt(host.substring(colon + 1))));
+            int port = RestClientConfigurationProperties.DEFAULT_REST_PORT;
+            if (colon >= 0) {
+               try {
+                  port = Integer.parseInt(host.substring(colon + 1));
+               } catch (NumberFormatException e) {
+                  // The token may contain sensitive information: do not include it in the exception message
+                  throw new IllegalArgumentException("Invalid port in URI");
+               }
+            }
+            addresses.add(InetSocketAddress.createUnresolved(colon < 0 ? host : host.substring(0, colon), port));
          }
       }
       Properties properties = new Properties();
@@ -49,7 +66,7 @@ public class RestURI {
          for (String part : parts) {
             int eq = part.indexOf('=');
             if (eq < 0) {
-               throw new IllegalArgumentException(part);
+               throw new IllegalArgumentException("Malformed query parameter in URI");
             } else {
                properties.setProperty(RestClientConfigurationProperties.ICR + part.substring(0, eq), part.substring(eq + 1));
             }
@@ -117,9 +134,13 @@ public class RestURI {
       return "RestURI{" +
             "addresses=" + addresses +
             ", ssl=" + ssl +
-            ", username='" + username + '\'' +
-            ", password='" + password + '\'' +
-            ", properties=" + properties +
+            ", username='" + redact(username) + '\'' +
+            ", password='" + redact(password) + '\'' +
+            ", properties=" + Sensitive.redacted(properties) +
             '}';
+   }
+
+   private static String redact(String value) {
+      return value == null ? "null" : "***";
    }
 }
