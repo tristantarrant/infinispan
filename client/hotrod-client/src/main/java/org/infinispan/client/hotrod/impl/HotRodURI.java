@@ -2,6 +2,7 @@ package org.infinispan.client.hotrod.impl;
 
 import java.net.InetSocketAddress;
 import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -10,6 +11,7 @@ import java.util.Properties;
 
 import org.infinispan.client.hotrod.configuration.ConfigurationBuilder;
 import org.infinispan.client.hotrod.logging.Log;
+import org.infinispan.commons.util.Sensitive;
 
 /**
  * @author Tristan Tarrant &lt;tristan@infinispan.org&gt;
@@ -20,12 +22,19 @@ public class HotRodURI {
    public static final String[] EMPTY_STRING_ARRAY = new String[0];
 
    public static HotRodURI create(String uriString) {
-      return create(URI.create(uriString));
+      try {
+         return create(new URI(uriString));
+      } catch (URISyntaxException e) {
+         // The URI may carry credentials in its userinfo or query string, so neither the original string nor the
+         // URISyntaxException (whose message and stack trace contain it) must be propagated: only the sanitized
+         // reason is reported
+         throw Log.HOTROD.invalidHotRodURI(e.getReason());
+      }
    }
 
    public static HotRodURI create(URI uri) {
       if (!"hotrod".equals(uri.getScheme()) && !"hotrods".equals(uri.getScheme())) {
-         throw Log.HOTROD.notaHotRodURI(uri.toString());
+         throw Log.HOTROD.notaHotRodURI(uri.getScheme());
       }
       final List<InetSocketAddress> addresses;
       final String[] userInfo;
@@ -41,7 +50,16 @@ public class HotRodURI {
          addresses = new ArrayList<>(hosts.length);
          for (String host : hosts) {
             int colon = host.lastIndexOf(':');
-            addresses.add(InetSocketAddress.createUnresolved(colon < 0 ? host : host.substring(0, colon), colon < 0 ? ConfigurationProperties.DEFAULT_HOTROD_PORT : Integer.parseInt(host.substring(colon + 1))));
+            int port = ConfigurationProperties.DEFAULT_HOTROD_PORT;
+            if (colon >= 0) {
+               try {
+                  port = Integer.parseInt(host.substring(colon + 1));
+               } catch (NumberFormatException e) {
+                  // The token may contain sensitive information: do not include it in the exception message
+                  throw Log.HOTROD.invalidHotRodPort();
+               }
+            }
+            addresses.add(InetSocketAddress.createUnresolved(colon < 0 ? host : host.substring(0, colon), port));
          }
       }
       Properties properties = new Properties();
@@ -50,7 +68,7 @@ public class HotRodURI {
          for (String part : parts) {
             int eq = part.indexOf('=');
             if (eq < 0) {
-               throw Log.HOTROD.invalidPropertyFormat(part);
+               throw Log.HOTROD.invalidPropertyFormat();
             } else {
                properties.setProperty(ConfigurationProperties.ICH + part.substring(0, eq), part.substring(eq + 1));
             }
@@ -147,7 +165,12 @@ public class HotRodURI {
       }
       if (!properties.isEmpty()) {
          sb.append('?');
+         boolean first = true;
          for (Map.Entry<Object, Object> property : properties.entrySet()) {
+            if (!first) {
+               sb.append('&');
+            }
+            first = false;
             String key = property.getKey().toString();
             if (key.startsWith(ConfigurationProperties.ICH)) {
                sb.append(key.substring(ConfigurationProperties.ICH.length()));
@@ -155,8 +178,13 @@ public class HotRodURI {
                sb.append(key);
             }
             sb.append('=');
-            sb.append(property.getValue());
-
+            if (!withCredentials && Sensitive.isSensitiveKey(key)) {
+               // The properties may carry credentials (e.g. auth_username, auth_password, auth_token): redact them
+               // unless rendering the clear-text form used for serialization with clearTextSecrets()
+               sb.append("***");
+            } else {
+               sb.append(property.getValue());
+            }
          }
       }
       return sb.toString();
